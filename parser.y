@@ -2,510 +2,266 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "tabla_simbolos.h"
 
-extern int yylex();
-extern int yylineno;
-extern int errores_lexicos;
+int yylex(void);
+void yyerror(const char *mensaje);
 extern FILE *yyin;
 
-void yyerror(const char *s);
+/* ambito = -1: global; otro valor: indice de la funcion propietaria.
+   Una firma conserva los tipos en orden: "ii" significa (int, int). */
+static struct {
+    char nombre[64], firma[33];
+    int ambito, tipo, funcion;
+} tabla[128];
+static int n, actual = -1, errores, numero;
 
-int errores_sintacticos = 0;
-int errores_semanticos = 0;
-
-char ambito_actual[64] = "global";
-TipoDato tipo_retorno_actual = TIPO_VOID;
-
-/* Estructuras auxiliares para validación de parámetros y argumentos */
-typedef struct {
-    char nombre[64];
-    TipoDato tipo;
-} ParamTemp;
-
-ParamTemp params_temp[16];
-int num_params_temp = 0;
-
-TipoDato args_temp[16];
-int num_args_temp = 0;
-
-int es_compatible(TipoDato esperado, TipoDato recibido) {
-    if (esperado == TIPO_DESCONOCIDO || recibido == TIPO_DESCONOCIDO) return 1;
-    if (esperado == recibido) return 1;
-    /* Promoción implícita int -> double permitida, double -> int genera incompatibilidad */
-    if (esperado == TIPO_DOUBLE && recibido == TIPO_INT) return 1;
-    return 0;
+static void error(int linea, const char *nombre, const char *mensaje)
+{
+    fprintf(stderr, "Renglon %d: %s: %s.\n", linea, nombre, mensaje);
+    ++errores;
 }
 %}
 
-%union {
-    int ival;
-    double dval;
-    char *str;
-    TipoDato tipo;
-}
+%locations
+%union { char nombre[64]; char lista[33]; int tipo; }
+%token CABECERA CONST INT DOUBLE RETURN MAIN PRINTF TEXTO ENTERO DECIMAL INVALIDO
+%token <nombre> ID
+%type <tipo> tipo literal expresion
+%type <lista> argumentos argumentos_opt
+%left '+' '-'
+%left '*' '/' '%'
 
-%token INCLUDE DEFINE CONST INT DOUBLE MAIN RETURN IF ELSE WHILE
-%token EQ NEQ LE GE LT GT AND OR NOT
-%token PLUS MINUS MULT DIV ASSIGN
-%token LPAREN RPAREN LBRACE RBRACE SEMI COMMA
-%token <ival> INT_LITERAL
-%token <dval> FLOAT_LITERAL
-%token <str> STRING_LITERAL HEADER ID
-
-%type <tipo> tipo expresion termino factor llamada_funcion
-
-/* Precedencia y asociatividad de operadores */
-%right ASSIGN
-%left OR
-%left AND
-%left EQ NEQ
-%left LT GT LE GE
-%left PLUS MINUS
-%left MULT DIV
-%right NOT UMINUS
+%{
+static int declarar(const char *, int, int, int);
+static int resolver(const char *, int, int);
+static int llamar(const char *, const char *, int);
+static void agregar(char *, int);
+static void retorno(int, int);
+static int operar(int, char, int, int);
+%}
 
 %%
 
 programa:
-    lista_elementos_globales funcion_main
+      CABECERA constantes funciones inicio_main cuerpo
     ;
 
-lista_elementos_globales:
-    /* vacío */
-    | lista_elementos_globales elemento_global
+inicio_main:
+      INT MAIN '(' ')'
+        { actual = declarar("main", INT, 1, @2.first_line); }
     ;
 
-elemento_global:
-    directiva_include
-    | directiva_define
-    | declaracion_constante_global
-    | declaracion_variable_global
-    | definicion_funcion
-    | error SEMI {
-        fprintf(stderr, "Error sintactico en linea %d: declaracion global mal formada.\n", yylineno);
-        yyerrok;
-    }
+constantes:
+      /* vacio */
+    | constantes CONST tipo ID '=' literal ';'
+        { declarar($4, $3, 0, @4.first_line); }
     ;
 
-directiva_include:
-    INCLUDE HEADER {
-        free($2);
-    }
+funciones:
+      /* vacio */
+    | funciones funcion
     ;
 
-directiva_define:
-    DEFINE ID INT_LITERAL {
-        if (!insertar_simbolo($2, CLASE_MACRO, TIPO_INT, "global", 0, 1)) {
-            fprintf(stderr, "Error semantico en linea %d: macro '%s' ya definida.\n", yylineno, $2);
-            errores_semanticos++;
-        }
-        free($2);
-    }
-    | DEFINE ID FLOAT_LITERAL {
-        if (!insertar_simbolo($2, CLASE_MACRO, TIPO_DOUBLE, "global", 0, 1)) {
-            fprintf(stderr, "Error semantico en linea %d: macro '%s' ya definida.\n", yylineno, $2);
-            errores_semanticos++;
-        }
-        free($2);
-    }
+funcion:
+      cabecera '(' parametros_opt ')' cuerpo
+        { actual = -1; }
     ;
 
-tipo:
-    INT      { $$ = TIPO_INT; }
-    | DOUBLE { $$ = TIPO_DOUBLE; }
+cabecera:
+      tipo ID
+        { actual = declarar($2, $1, 1, @2.first_line); }
     ;
 
-declaracion_constante_global:
-    CONST tipo ID ASSIGN expresion SEMI {
-        if (!insertar_simbolo($3, CLASE_CONSTANTE, $2, "global", 0, 1)) {
-            fprintf(stderr, "Error semantico en linea %d: constante '%s' ya declarada.\n", yylineno, $3);
-            errores_semanticos++;
-        } else if (!es_compatible($2, $5)) {
-            fprintf(stderr, "Error semantico en linea %d: tipo incompatible en inicializacion de constante '%s'.\n", yylineno, $3);
-            errores_semanticos++;
-        }
-        free($3);
-    }
-    ;
-
-declaracion_variable_global:
-    tipo ID SEMI {
-        if (!insertar_simbolo($2, CLASE_VARIABLE, $1, "global", 0, 0)) {
-            fprintf(stderr, "Error semantico en linea %d: variable global '%s' ya declarada.\n", yylineno, $2);
-            errores_semanticos++;
-        }
-        free($2);
-    }
-    | tipo ID ASSIGN expresion SEMI {
-        if (!insertar_simbolo($2, CLASE_VARIABLE, $1, "global", 0, 0)) {
-            fprintf(stderr, "Error semantico en linea %d: variable global '%s' ya declarada.\n", yylineno, $2);
-            errores_semanticos++;
-        } else if (!es_compatible($1, $4)) {
-            fprintf(stderr, "Error semantico en linea %d: tipo incompatible al inicializar '%s'.\n", yylineno, $2);
-            errores_semanticos++;
-        }
-        free($2);
-    }
-    ;
-
-definicion_funcion:
-    tipo ID LPAREN {
-        num_params_temp = 0;
-        strncpy(ambito_actual, $2, 63);
-        tipo_retorno_actual = $1;
-    } lista_parametros RPAREN {
-        if (!insertar_simbolo($2, CLASE_FUNCION, $1, "global", num_params_temp, 0)) {
-            fprintf(stderr, "Error semantico en linea %d: funcion '%s' ya declarada.\n", yylineno, $2);
-            errores_semanticos++;
-        } else {
-            for (int i = 0; i < num_params_temp; i++) {
-                registrar_parametro_funcion($2, i, params_temp[i].tipo);
-                if (!insertar_simbolo(params_temp[i].nombre, CLASE_PARAMETRO, params_temp[i].tipo, ambito_actual, 0, 0)) {
-                    fprintf(stderr, "Error semantico en linea %d: parametro '%s' duplicado en '%s'.\n", yylineno, params_temp[i].nombre, $2);
-                    errores_semanticos++;
-                }
-            }
-        }
-    } bloque {
-        strcpy(ambito_actual, "global");
-        tipo_retorno_actual = TIPO_VOID;
-        free($2);
-    }
-    ;
-
-lista_parametros:
-    /* vacío */
+parametros_opt:
+      /* vacio */
     | parametros
     ;
 
 parametros:
-    parametro
-    | parametros COMMA parametro
+      parametro
+    | parametros ',' parametro
     ;
 
 parametro:
-    tipo ID {
-        if (num_params_temp < 16) {
-            strncpy(params_temp[num_params_temp].nombre, $2, 63);
-            params_temp[num_params_temp].tipo = $1;
-            num_params_temp++;
+      tipo ID
+        {
+            declarar($2, $1, 0, @2.first_line);
+            agregar(tabla[actual].firma, $1);
         }
-        free($2);
-    }
     ;
 
-funcion_main:
-    INT MAIN LPAREN RPAREN {
-        strcpy(ambito_actual, "main");
-        tipo_retorno_actual = TIPO_INT;
-        insertar_simbolo("main", CLASE_FUNCION, TIPO_INT, "global", 0, 0);
-    } bloque {
-        strcpy(ambito_actual, "global");
-        tipo_retorno_actual = TIPO_VOID;
-    }
+variable:
+      tipo ID
+        { declarar($2, $1, 0, @2.first_line); }
     ;
 
-bloque:
-    LBRACE lista_sentencias RBRACE
+tipo:
+      INT
+        { $$ = INT; }
+    | DOUBLE
+        { $$ = DOUBLE; }
     ;
 
-lista_sentencias:
-    /* vacío */
-    | lista_sentencias sentencia
+cuerpo:
+      '{' sentencias RETURN expresion ';' '}'
+        { retorno($4, @3.first_line); }
+    ;
+
+sentencias:
+      /* vacio */
+    | sentencias sentencia
     ;
 
 sentencia:
-    declaracion_local
-    | asignacion
-    | sentencia_if
-    | sentencia_while
-    | sentencia_return
-    | llamada_funcion SEMI
-    | error SEMI {
-        fprintf(stderr, "Error sintactico en linea %d: sentencia invalida antes de ';'.\n", yylineno);
-        yyerrok;
-    }
-    | error RBRACE {
-        fprintf(stderr, "Error sintactico en linea %d: bloque mal formado antes de '}'.\n", yylineno);
-        yyerrok;
-    }
+      variable ';'
+    | variable '=' expresion ';'
+    | PRINTF '(' TEXTO mas_argumentos ')' ';'
     ;
 
-declaracion_local:
-    CONST tipo ID ASSIGN expresion SEMI {
-        if (!insertar_simbolo($3, CLASE_CONSTANTE, $2, ambito_actual, 0, 1)) {
-            fprintf(stderr, "Error semantico en linea %d: constante local '%s' ya declarada en '%s'.\n", yylineno, $3, ambito_actual);
-            errores_semanticos++;
-        } else if (!es_compatible($2, $5)) {
-            fprintf(stderr, "Error semantico en linea %d: tipo incompatible en constante '%s'.\n", yylineno, $3);
-            errores_semanticos++;
-        }
-        free($3);
-    }
-    | tipo ID SEMI {
-        if (!insertar_simbolo($2, CLASE_VARIABLE, $1, ambito_actual, 0, 0)) {
-            fprintf(stderr, "Error semantico en linea %d: variable '%s' ya declarada en '%s'.\n", yylineno, $2, ambito_actual);
-            errores_semanticos++;
-        }
-        free($2);
-    }
-    | tipo ID ASSIGN expresion SEMI {
-        if (!insertar_simbolo($2, CLASE_VARIABLE, $1, ambito_actual, 0, 0)) {
-            fprintf(stderr, "Error semantico en linea %d: variable '%s' ya declarada en '%s'.\n", yylineno, $2, ambito_actual);
-            errores_semanticos++;
-        } else if (!es_compatible($1, $4)) {
-            fprintf(stderr, "Error semantico en linea %d: tipo incompatible al inicializar '%s' (se esperaba '%s', se recibio '%s').\n",
-                    yylineno, $2, tipo_a_cadena($1), tipo_a_cadena($4));
-            errores_semanticos++;
-        }
-        free($2);
-    }
-    ;
-
-asignacion:
-    ID ASSIGN expresion SEMI {
-        Simbolo *s = buscar_simbolo($1, ambito_actual);
-        if (s == NULL) {
-            fprintf(stderr, "Error semantico en linea %d: variable '%s' no declarada.\n", yylineno, $1);
-            errores_semanticos++;
-        } else if (s->es_constante) {
-            fprintf(stderr, "Error semantico en linea %d: no se puede asignar un valor a la constante '%s'.\n", yylineno, $1);
-            errores_semanticos++;
-        } else if (s->clase == CLASE_FUNCION) {
-            fprintf(stderr, "Error semantico en linea %d: '%s' es una funcion y no puede recibir asignacion.\n", yylineno, $1);
-            errores_semanticos++;
-        } else if (!es_compatible(s->tipo, $3)) {
-            fprintf(stderr, "Error semantico en linea %d: tipo incompatible en asignacion a '%s' (se esperaba '%s', se recibio '%s').\n",
-                    yylineno, $1, tipo_a_cadena(s->tipo), tipo_a_cadena($3));
-            errores_semanticos++;
-        }
-        free($1);
-    }
-    ;
-
-sentencia_if:
-    IF LPAREN condicion_if RPAREN bloque
-    | IF LPAREN condicion_if RPAREN bloque ELSE bloque
-    ;
-
-condicion_if:
-    expresion {
-        if ($1 == TIPO_DESCONOCIDO) {
-            /* Error ya reportado dentro de la expresión o identificador no declarado */
-        } else if ($1 != TIPO_INT && $1 != TIPO_DOUBLE) {
-            fprintf(stderr, "Error semantico en linea %d: tipo no numerico en condicion 'if'.\n", yylineno);
-            errores_semanticos++;
-        }
-    }
-    ;
-
-sentencia_while:
-    WHILE LPAREN condicion_while RPAREN bloque
-    ;
-
-condicion_while:
-    expresion {
-        if ($1 == TIPO_DESCONOCIDO) {
-            /* Error ya reportado dentro de la expresión o identificador no declarado */
-        } else if ($1 != TIPO_INT && $1 != TIPO_DOUBLE) {
-            fprintf(stderr, "Error semantico en linea %d: tipo no numerico en condicion 'while'.\n", yylineno);
-            errores_semanticos++;
-        }
-    }
-    ;
-
-sentencia_return:
-    RETURN expresion SEMI {
-        if (!es_compatible(tipo_retorno_actual, $2)) {
-            fprintf(stderr, "Error semantico en linea %d: tipo de retorno incompatible (se esperaba '%s', se recibio '%s').\n",
-                    yylineno, tipo_a_cadena(tipo_retorno_actual), tipo_a_cadena($2));
-            errores_semanticos++;
-        }
-    }
-    ;
-
-llamada_funcion:
-    ID LPAREN {
-        num_args_temp = 0;
-    } lista_argumentos RPAREN {
-        Simbolo *func = buscar_simbolo($1, "global");
-        if (func == NULL) {
-            fprintf(stderr, "Error semantico en linea %d: funcion '%s' no declarada.\n", yylineno, $1);
-            errores_semanticos++;
-            $$ = TIPO_DESCONOCIDO;
-        } else if (func->clase != CLASE_FUNCION) {
-            fprintf(stderr, "Error semantico en linea %d: '%s' no es una funcion.\n", yylineno, $1);
-            errores_semanticos++;
-            $$ = TIPO_DESCONOCIDO;
-        } else {
-            if (func->aridad != -1) { // -1 indica función variádica como printf
-                if (func->aridad != num_args_temp) {
-                    fprintf(stderr, "Error semantico en linea %d: la funcion '%s' espera %d argumento(s), pero recibio %d.\n",
-                            yylineno, $1, func->aridad, num_args_temp);
-                    errores_semanticos++;
-                } else {
-                    for (int i = 0; i < num_args_temp; i++) {
-                        if (!es_compatible(func->tipos_parametros[i], args_temp[i])) {
-                            fprintf(stderr, "Error semantico en linea %d: tipo incompatible en argumento %d de '%s' (se esperaba '%s', se recibio '%s').\n",
-                                    yylineno, i + 1, $1,
-                                    tipo_a_cadena(func->tipos_parametros[i]),
-                                    tipo_a_cadena(args_temp[i]));
-                            errores_semanticos++;
-                        }
-                    }
-                }
-            }
-            $$ = func->tipo;
-        }
-        free($1);
-    }
-    ;
-
-lista_argumentos:
-    /* vacío */
+argumentos_opt:
+      /* vacio */
+        { $$[0] = 0; }
     | argumentos
+        { strcpy($$, $1); }
     ;
 
 argumentos:
-    argumento
-    | argumentos COMMA argumento
+      expresion
+        { $$[0] = 0; agregar($$, $1); }
+    | argumentos ',' expresion
+        { strcpy($$, $1); agregar($$, $3); }
     ;
 
-argumento:
-    expresion {
-        if (num_args_temp < 16) {
-            args_temp[num_args_temp++] = $1;
-        }
-    }
-    | STRING_LITERAL {
-        if (num_args_temp < 16) {
-            args_temp[num_args_temp++] = TIPO_DESCONOCIDO;
-        }
-        free($1);
-    }
+mas_argumentos:
+      /* vacio */
+    | mas_argumentos ',' expresion
+    ;
+
+literal:
+      ENTERO
+        { $$ = INT; }
+    | DECIMAL
+        { $$ = DOUBLE; }
     ;
 
 expresion:
-    expresion PLUS termino {
-        if ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) $$ = TIPO_DESCONOCIDO;
-        else $$ = ($1 == TIPO_DOUBLE || $3 == TIPO_DOUBLE) ? TIPO_DOUBLE : TIPO_INT;
-    }
-    | expresion MINUS termino {
-        if ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) $$ = TIPO_DESCONOCIDO;
-        else $$ = ($1 == TIPO_DOUBLE || $3 == TIPO_DOUBLE) ? TIPO_DOUBLE : TIPO_INT;
-    }
-    | expresion EQ expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion NEQ expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion LT expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion GT expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion LE expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion GE expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion AND expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | expresion OR expresion {
-        $$ = ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | NOT expresion {
-        $$ = ($2 == TIPO_DESCONOCIDO) ? TIPO_DESCONOCIDO : TIPO_INT;
-    }
-    | termino {
-        $$ = $1;
-    }
-    ;
-
-termino:
-    termino MULT factor {
-        if ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) $$ = TIPO_DESCONOCIDO;
-        else $$ = ($1 == TIPO_DOUBLE || $3 == TIPO_DOUBLE) ? TIPO_DOUBLE : TIPO_INT;
-    }
-    | termino DIV factor {
-        if ($1 == TIPO_DESCONOCIDO || $3 == TIPO_DESCONOCIDO) $$ = TIPO_DESCONOCIDO;
-        else $$ = ($1 == TIPO_DOUBLE || $3 == TIPO_DOUBLE) ? TIPO_DOUBLE : TIPO_INT;
-    }
-    | factor {
-        $$ = $1;
-    }
-    ;
-
-factor:
-    INT_LITERAL {
-        $$ = TIPO_INT;
-    }
-    | FLOAT_LITERAL {
-        $$ = TIPO_DOUBLE;
-    }
-    | ID {
-        Simbolo *s = buscar_simbolo($1, ambito_actual);
-        if (s == NULL) {
-            fprintf(stderr, "Error semantico en linea %d: variable '%s' no declarada en el ambito actual.\n", yylineno, $1);
-            errores_semanticos++;
-            $$ = TIPO_DESCONOCIDO;
-        } else {
-            $$ = s->tipo;
-        }
-        free($1);
-    }
-    | llamada_funcion {
-        $$ = $1;
-    }
-    | LPAREN expresion RPAREN {
-        $$ = $2;
-    }
-    | MINUS factor %prec UMINUS {
-        $$ = $2;
-    }
+      literal
+        { $$ = $1; }
+    | ID
+        { int i = resolver($1, 0, @1.first_line); $$ = i < 0 ? 0 : tabla[i].tipo; }
+    | ID '(' argumentos_opt ')'
+        { $$ = llamar($1, $3, @1.first_line); }
+    | '(' expresion ')'
+        { $$ = $2; }
+    | expresion '+' expresion
+        { $$ = operar($1, '+', $3, @2.first_line); }
+    | expresion '-' expresion
+        { $$ = operar($1, '-', $3, @2.first_line); }
+    | expresion '*' expresion
+        { $$ = operar($1, '*', $3, @2.first_line); }
+    | expresion '/' expresion
+        { $$ = operar($1, '/', $3, @2.first_line); }
+    | expresion '%' expresion
+        { $$ = operar($1, '%', $3, @2.first_line); }
     ;
 
 %%
 
-void yyerror(const char *s) {
-    errores_sintacticos++;
-    fprintf(stderr, "Error sintactico en linea %d: %s\n", yylineno, s);
+static int declarar(const char *nombre, int tipo, int funcion, int linea)
+{
+    for (int i = 0; i < n; ++i)
+        if (tabla[i].ambito == actual && !strcmp(tabla[i].nombre, nombre)) {
+            error(linea, nombre, "declaracion duplicada");
+            if (!funcion) return i;
+            /* Analizar el cuerpo duplicado sin alterar la primera firma. */
+            nombre = "<funcion duplicada>";
+            break;
+        }
+    if (n == 128) { fputs("Tabla llena.\n", stderr); exit(2); }
+    strcpy(tabla[n].nombre, nombre);
+    tabla[n].tipo = tipo;
+    tabla[n].funcion = funcion;
+    tabla[n].ambito = actual;
+    return n++;
 }
 
-int main(int argc, char **argv) {
-    if (argc > 1) {
-        FILE *archivo = fopen(argv[1], "r");
-        if (!archivo) {
-            perror("No se pudo abrir el archivo de entrada");
-            return 1;
+static int resolver(const char *nombre, int funcion, int linea)
+{
+    for (int i = n - 1; i >= 0; --i)
+        if ((tabla[i].ambito == actual || tabla[i].ambito == -1)
+            && !strcmp(tabla[i].nombre, nombre)) {
+            if (tabla[i].funcion == funcion) return i;
+            error(linea, nombre, "uso incorrecto como dato o funcion");
+            return -1;
         }
-        yyin = archivo;
+    error(linea, nombre, "sin declaracion visible en este ambito");
+    return -1;
+}
+
+static void agregar(char *lista, int tipo)
+{
+    size_t pos = strlen(lista);
+    if (pos == 32) { fputs("Maximo: 32 parametros o argumentos.\n", stderr); exit(2); }
+    lista[pos] = tipo == INT ? 'i' : tipo == DOUBLE ? 'd' : '?';
+    lista[pos + 1] = 0;
+}
+
+/* Regla de aula: se admite int -> double, pero no double -> int implicito. */
+static int llamar(const char *nombre, const char *args, int linea)
+{
+    int i = resolver(nombre, 1, linea);
+    if (i < 0) return 0;
+    const char *firma = tabla[i].firma;
+    if (strlen(firma) != strlen(args)) {
+        fprintf(stderr, "Renglon %d: %s espera %zu argumentos; recibio %zu.\n",
+                linea, nombre, strlen(firma), strlen(args));
+        ++errores;
+        return 0;
     }
+    for (int k = 0; args[k]; ++k)
+        if (args[k] == 'd' && firma[k] == 'i') {
+            fprintf(stderr, "Renglon %d: %s, argumento %d: se esperaba int; se recibio double.\n",
+                    linea, nombre, k + 1);
+            ++errores;
+            return 0;
+        }
+    return tabla[i].tipo;
+}
 
-    inicializar_tabla();
-    yyparse();
+static void retorno(int tipo, int linea)
+{
+    if (tabla[actual].tipo == INT && tipo == DOUBLE)
+        error(linea, tabla[actual].nombre, "return double en una funcion int");
+}
 
-    imprimir_tabla_simbolos();
-
-    int total_errores = errores_lexicos + errores_sintacticos + errores_semanticos;
-    printf("\n--- RESUMEN DEL ANALISIS (SlimC) ---\n");
-    printf("Errores lexicos    : %d\n", errores_lexicos);
-    printf("Errores sintacticos: %d\n", errores_sintacticos);
-    printf("Errores semanticos : %d\n", errores_semanticos);
-    printf("Total de errores   : %d\n", total_errores);
-
-    if (total_errores == 0) {
-        printf("Resultado: ACCEPT (Programa valido)\n");
-    } else {
-        printf("Resultado: REJECT (Se encontraron errores)\n");
+/* Cero significa tipo invalido: evita repetir un error de un operando. */
+static int operar(int a, char op, int b, int linea)
+{
+    int t = 0;
+    if (a && b) {
+        if (op == '%' && (a != INT || b != INT)) {
+            fprintf(stderr, "Renglon %d: %% requiere dos enteros.\n", linea);
+            ++errores;
+        } else t = (a == DOUBLE || b == DOUBLE) ? DOUBLE : INT;
     }
+    printf("E%d | renglon %d | %c | %s\n", ++numero, linea, op,
+           t == INT ? "int" : t == DOUBLE ? "double" : "invalido");
+    return t;
+}
 
-    liberar_tabla();
-    if (argc > 1) fclose(yyin);
-    return (total_errores == 0) ? 0 : 1;
+void yyerror(const char *mensaje)
+{
+    (void)mensaje;
+    fprintf(stderr, "Renglon %d: error sintactico.\n", yylloc.first_line);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) { fprintf(stderr, "Uso: %s prueba.c\n", argv[0]); return 1; }
+    yyin = fopen(argv[1], "r");
+    if (!yyin) { perror(argv[1]); return 1; }
+    int fallo = yyparse();
+    fclose(yyin);
+    printf("Errores semanticos: %d\n", errores);
+    return fallo || errores;
 }

@@ -1,3 +1,4 @@
+//MODIFICAR
 #ifndef TABLA_SIMBOLOS_H
 #define TABLA_SIMBOLOS_H
 

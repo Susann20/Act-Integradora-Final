@@ -1,3 +1,4 @@
+//MODIFICAR
 #include "tabla_simbolos.h"
 
 static Simbolo *cabeza = NULL;
