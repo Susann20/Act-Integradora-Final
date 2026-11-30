@@ -11,13 +11,28 @@ EXP     [eE][+-]?{D}+
 REAL    ({D}+"."{D}*|"."{D}+)({EXP})?|{D}+{EXP}
 
 %%
-"#include"[ \t]*"<stdio.h>"   return CABECERA;
+"#include"[ \t]*"<"[^>"]*">"   return CABECERA;
+"#define"                      return DEFINE;
+"const"                       return CONST;
 "int"                         return INT;
 "double"                      return DOUBLE;
-"const"                       return CONST;
 "return"                      return RETURN;
 "main"                        return MAIN;
-"printf"                      return PRINTF;
+"printf"                       return PRINTF;
+"if"                          return IF;
+"else"                        return ELSE;
+"while"                       return WHILE;
+
+"=="                          return EQ;
+"!="                          return NE;
+"<="                          return LE;
+">="                          return GE;
+"&&"                          return AND;
+"||"                          return OR;
+"!"                           return NOT;
+"<"                           return LT;
+">"                           return GT;
+
 {REAL}                        return DECIMAL;
 {D}+                          return ENTERO;
 {ID}                          {
@@ -26,7 +41,10 @@ REAL    ({D}+"."{D}*|"."{D}+)({EXP})?|{D}+{EXP}
                                   return ID;
                               }
 \"([^\"\\\n]|\\.)*\"            return TEXTO;
-[ \t\r\n]+                    ;
-"//"[^\n]*                    ;
-.                             return (unsigned char)yytext[0];
+
+"/*"([^*]|\*+[^*/])*\*+"/"      ;   /* comentario multilinea; yylineno se actualiza solo */
+"//"[^\n]*                      ;   /* comentario de una linea */
+
+[ \t\r\n]+                      ;
+.                               return (unsigned char)yytext[0];
 %%
