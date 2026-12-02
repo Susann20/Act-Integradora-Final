@@ -19,7 +19,6 @@ static struct {
     int ambito, tipo, funcion, clase, constante;
 } tabla[256];
 static int n, actual = -1, errores_sem, errores_lex;
-static int errores_sin;   /* se actualiza al final desde yynerrs */
 
 static void error_sem(int linea, const char *nombre, const char *mensaje)
 {
@@ -36,7 +35,6 @@ static void error_sem(int linea, const char *nombre, const char *mensaje)
 %token EQ NE LT GT LE GE AND OR NOT
 %token <nombre> ID
 %type <tipo> tipo literal expresion
-%type <nombre> variable
 %type <lista> argumentos argumentos_opt
 %left OR
 %left AND
@@ -71,6 +69,7 @@ preprocesador:
       /* vacio */
     | preprocesador CABECERA
     | preprocesador DEFINE ID literal
+        { declarar($3, $4, 0, -1, 3, 1); }
     | preprocesador DEFINE ID literal ';'
         { declarar($3, $4, 0, -1, 3, 1); }
     | preprocesador CONST tipo ID '=' literal ';'
@@ -117,11 +116,6 @@ parametro:
         }
     ;
 
-variable:
-      tipo ID
-        { declarar($2, $1, 0, @2.first_line, 0, 0); strcpy($$, $2); }
-    ;
-
 tipo:
       INT       { $$ = INT; }
     | DOUBLE    { $$ = DOUBLE; }
@@ -140,14 +134,10 @@ sentencias:
     ;
 
 sentencia:
-      variable ';'
-    | variable '=' expresion ';'
-        {
-            int i = resolver($1, 0, @1.first_line);
-            if (i >= 0 && tabla[i].constante)
-                error_sem(@1.first_line, $1,
-                          "no se puede modificar la constante/macro");
-        }
+      tipo ID ';'
+        { declarar($2, $1, 0, @2.first_line, 0, 0); }
+    | tipo ID '=' expresion ';'
+        { declarar($2, $1, 0, @2.first_line, 0, 0); }
     | ID '=' expresion ';'
         {
             int i = resolver($1, 0, @1.first_line);
@@ -162,8 +152,6 @@ sentencia:
         { verificar_condicion($3, @1.first_line); }
     | WHILE '(' expresion ')' '{' sentencias '}'
         { verificar_condicion($3, @1.first_line); }
-    | error ';'
-        { yyerrok; }
     ;
 
 argumentos_opt:
@@ -209,7 +197,7 @@ expresion:
     | expresion GE expresion     { $$ = operar($1, 'g', $3, @2.first_line); }
     | expresion AND expresion    { $$ = operar($1, '&', $3, @2.first_line); }
     | expresion OR expresion     { $$ = operar($1, '|', $3, @2.first_line); }
-    | NOT expresion              { $$ = operar($2, '!', $2, @1.first_line); }
+    | NOT expresion              { $$ = INT; }
     ;
 
 %%
@@ -288,6 +276,7 @@ static void retorno(int tipo, int linea)
 
 static void verificar_condicion(int tipo, int linea)
 {
+    if (tipo == 0) return;   /* ya se reporto como no declarada */
     if (tipo != INT && tipo != DOUBLE)
         error_sem(linea, "condicion", "la condicion no es de tipo numerico");
 }

@@ -1,0 +1,22 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "compilar slimc",
+            "type": "shell",
+            "command": "gcc",
+            "args": [
+                "-g",
+                "lex.yy.c",
+                "parser.tab.c",
+                "-o",
+                "slimc",
+                "-lncurses"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        }
+    ]
+}
