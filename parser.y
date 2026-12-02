@@ -36,6 +36,7 @@ static void error_sem(int linea, const char *nombre, const char *mensaje)
 %token EQ NE LT GT LE GE AND OR NOT
 %token <nombre> ID
 %type <tipo> tipo literal expresion
+%type <nombre> variable
 %type <lista> argumentos argumentos_opt
 %left OR
 %left AND
@@ -69,6 +70,7 @@ programa:
 preprocesador:
       /* vacio */
     | preprocesador CABECERA
+    | preprocesador DEFINE ID literal
     | preprocesador DEFINE ID literal ';'
         { declarar($3, $4, 0, -1, 3, 1); }
     | preprocesador CONST tipo ID '=' literal ';'
@@ -117,7 +119,7 @@ parametro:
 
 variable:
       tipo ID
-        { declarar($2, $1, 0, @2.first_line, 0, 0); }
+        { declarar($2, $1, 0, @2.first_line, 0, 0); strcpy($$, $2); }
     ;
 
 tipo:
@@ -298,11 +300,6 @@ static int operar(int a, char op, int b, int linea)
         if (op == '%' && (a != INT || b != INT)) {
             fprintf(stderr, "Error semantico en linea %d: %% requiere dos enteros.\n", linea);
             ++errores_sem;
-        } else if ((op == '!' || op == '&' || op == '|' ||
-                    op == '=' || op == '<' || op == '>' ||
-                    op == 'l' || op == 'g') && 0) {
-            /* operadores relacionales/logicos: resultado int (logico) */
-            t = INT;
         } else {
             /* Relacionales y logicos devuelven int; aritmeticos conservan tipo */
             if (op == '=' || op == '!' || op == '<' || op == '>' ||
