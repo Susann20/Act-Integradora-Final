@@ -4,14 +4,10 @@
         {
             "label": "compilar slimc",
             "type": "shell",
-            "command": "gcc",
+            "command": "make",
             "args": [
-                "-g",
-                "lex.yy.c",
-                "parser.tab.c",
-                "-o",
-                "slimc",
-                "-lncurses"
+                "-C",
+                "${workspaceFolder}"
             ],
             "group": {
                 "kind": "build",
