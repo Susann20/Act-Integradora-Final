@@ -71,3 +71,14 @@ El flujo del programa es el siguiente:
 3.  Se llama a `yyparse()`, que inicia el análisis léxico y sintáctico.
 4.  Al finalizar (con o sin errores), `yyparse()` llama a `dibujar_interfaz()` para mostrar los resultados.
 5.  El programa retorna un código de error (distinto de 0) si hubo errores semánticos o sintácticos.
+
+---
+
+## 5. Automatización con `Makefile`
+
+Se implementó un archivo `Makefile` para automatizar la compilación y la **depuración** del proyecto. Dado que Flex y Bison generan archivos intermedios (`.c` y `.h`), es común que al hacer cambios en las reglas o en la gramática, los archivos antiguos queden "colgados" y causen errores de compilación. 
+
+El `Makefile` soluciona esto mediante dos comandos principales:
+
+*   **`make clean`:** Elimina los archivos generados previamente (`lex.yy.c`, `parser.tab.c`, `parser.tab.h`) y el ejecutable `slimc`. Esto garantiza que la siguiente compilación se haga desde cero (entorno limpio).
+*   **`make`:** Ejecuta en orden los comandos de `flex`, `bison` y `gcc`, enlazando automáticamente la librería `ncurses` (`-lncurses`). 
